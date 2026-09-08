@@ -176,6 +176,31 @@ class DatabaseSQLiteQueryBuilderTest extends TestCase
 		$this->assertEquals([0 => 1, 1 => 'foo'], $builder->getBindings());
 	}
 
+	public function testRawMethodsCompileAndExecute()
+	{
+		$builder = $this->db->table('users')
+			->select('id')
+			->selectRaw('substr(name, ?, ?) as initial', [1, 1])
+			->whereRaw('length(name) > ?', [5])
+			->orWhereRaw('name = ?', ['Jordan'])
+			->groupBy('id')
+			->groupByRaw('substr(name, ?, ?)', [1, 1])
+			->orderByRaw('case when name = ? then 0 else 1 end', ['Jordan'])
+			->orderBy('id');
+
+		$this->assertEquals(
+			'select `id`, substr(name, ?, ?) as initial from `users` where length(name) > ? or name = ? group by `id`, substr(name, ?, ?) order by case when name = ? then 0 else 1 end, `id` asc',
+			$builder->toSql()
+		);
+		$this->assertEquals([1, 1, 5, 'Jordan', 1, 1, 'Jordan'], $builder->getBindings());
+
+		$rows = $builder->fetchRows(true);
+
+		$this->assertCount(2, $rows);
+		$this->assertSame(2, $rows[0]['id']);
+		$this->assertSame('J', $rows[0]['initial']);
+	}
+
 	public function testWhereWithArray()
 	{
 		$builder = $this->db->table('users')->select('*')->where(['foo' => 1, 'bar' => 2]);

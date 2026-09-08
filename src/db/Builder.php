@@ -52,6 +52,7 @@ class Builder {
 			'select' => [],
 			'join' => [],
 			'where' => [],
+			'group' => [],
 			'having' => [],
 			'order' => [],
 			'inserts' => []
@@ -146,8 +147,10 @@ class Builder {
 	public function select($columns = ['*'])
 	{
 		$this->type = 'select';
-		
-		$this->columns = is_array($columns) ? $columns : func_get_args();
+
+		$columns = is_array($columns) ? $columns : func_get_args();
+		$this->columns = array_map([$this, 'createBasicColumn'], $columns);
+		$this->setBindings([], 'select');
 		
 		return $this;
 	}
@@ -162,10 +165,33 @@ class Builder {
 	public function addSelect($column)
 	{
 	    $column = is_array($column) ? $column : func_get_args();
-	    
+		$column = array_map([$this, 'createBasicColumn'], $column);
+
 	    $this->columns = array_merge((array) $this->columns, $column);
 	    
 	    return $this;
+	}
+
+	/**
+	 * Add a raw select expression to the query.
+	 *
+	 * @param string $sql
+	 * @param array $bindings
+	 *
+	 * @return $this
+	 */
+	public function selectRaw(string $sql, array $bindings = [])
+	{
+		$this->type = 'select';
+
+		$this->columns[] = [
+			'type' => 'Raw',
+			'sql' => $sql
+		];
+
+		$this->addBinding($bindings, 'select');
+
+		return $this;
 	}
 	
 	/**
@@ -232,7 +258,7 @@ class Builder {
 	 * @param string $table
 	 * @param string $firstColumn
 	 * @param string $operator
-	 * @param string $secondColumn
+	 * @param string $value
 	 * @param string $type
 	 * 
 	 * @return \wiggum\services\db\Builder
@@ -331,8 +357,8 @@ class Builder {
 		// and can add them each as a where clause. We will maintain the boolean we
 		// received when the method was called and pass it into the nested where.
 		if (is_array($column)) {
-			foreach ($column as $key => $value) {
-				$this->where($key, '=', $value, $boolean);
+			foreach ($column as $key => $val) {
+				$this->where($key, '=', $val, $boolean);
 			}
 			
 			return $this;
@@ -409,6 +435,51 @@ class Builder {
 	public function orWhere($column, $operator = null, $value = null)
 	{
 	   return $this->where($column, $operator, $value, 'or');
+	}
+
+	/**
+	 * Add a raw where clause to the query.
+	 *
+	 * @param string $sql
+	 * @param array $bindings
+	 *
+	 * @return $this
+	 */
+	public function whereRaw(string $sql, array $bindings = [])
+	{
+		return $this->addWhereRaw($sql, $bindings, 'and');
+	}
+
+	/**
+	 * Add a raw or where clause to the query.
+	 *
+	 * @param string $sql
+	 * @param array $bindings
+	 *
+	 * @return $this
+	 */
+	public function orWhereRaw(string $sql, array $bindings = [])
+	{
+		return $this->addWhereRaw($sql, $bindings, 'or');
+	}
+
+	/**
+	 * Add a raw where clause with the given boolean connector.
+	 *
+	 * @param string $sql
+	 * @param array $bindings
+	 * @param string $boolean
+	 *
+	 * @return $this
+	 */
+	protected function addWhereRaw(string $sql, array $bindings, string $boolean)
+	{
+		$type = 'Raw';
+
+		$this->wheres[] = compact('type', 'sql', 'boolean');
+		$this->addBinding($bindings, 'where');
+
+		return $this;
 	}
 	
 	/**
@@ -766,9 +837,33 @@ class Builder {
 	public function groupBy()
 	{
 		foreach (func_get_args() as $arg) {
-			$this->groups = array_merge((array) $this->groups, is_array($arg) ? $arg : [$arg]);
+			$columns = is_array($arg) ? $arg : [$arg];
+
+			foreach ($columns as $column) {
+				$this->groups[] = $this->createBasicColumn($column);
+			}
 		}
 	
+		return $this;
+	}
+
+	/**
+	 * Add a raw group by expression to the query.
+	 *
+	 * @param string $sql
+	 * @param array $bindings
+	 *
+	 * @return $this
+	 */
+	public function groupByRaw(string $sql, array $bindings = [])
+	{
+		$this->groups[] = [
+			'type' => 'Raw',
+			'sql' => $sql
+		];
+
+		$this->addBinding($bindings, 'group');
+
 		return $this;
 	}
 	
@@ -782,9 +877,30 @@ class Builder {
 	public function orderBy($column, $direction = 'asc')
 	{
 		$direction = strtolower($direction) == 'asc' ? 'asc' : 'desc';
+		$type = 'Basic';
+
+		$this->orders[] = compact('type', 'column', 'direction');
 	
-		$this->orders[] = compact('column', 'direction');
-	
+		return $this;
+	}
+
+	/**
+	 * Add a raw order by expression to the query.
+	 *
+	 * @param string $sql
+	 * @param array $bindings
+	 *
+	 * @return $this
+	 */
+	public function orderByRaw(string $sql, array $bindings = [])
+	{
+		$this->orders[] = [
+			'type' => 'Raw',
+			'sql' => $sql
+		];
+
+		$this->addBinding($bindings, 'order');
+
 		return $this;
 	}
 	
@@ -866,14 +982,19 @@ class Builder {
 	 */
 	public function fetchRowsGrouped(string $columnKey = 'id', bool $assoc = false): array
 	{
-		if (!is_array($this->columns) || count($this->columns) <= 0 || $this->columns[0] == '*') {
-			$this->columns = [$columnKey, '*'];
+		$firstColumn = $this->columns[0] ?? null;
+
+		if (!is_array($this->columns) || count($this->columns) <= 0 || $this->isBasicColumn($firstColumn, '*')) {
+			$this->columns = [
+				$this->createBasicColumn($columnKey),
+				$this->createBasicColumn('*')
+			];
 		} else {
 			$this->columns = array_values(array_filter(
 				$this->columns,
-				fn ($column) => $column !== $columnKey
+				fn ($column) => !$this->isBasicColumn($column, $columnKey)
 			));
-			array_unshift($this->columns, $columnKey);
+			array_unshift($this->columns, $this->createBasicColumn($columnKey));
 		}
 
 		$fetchMode = PDO::FETCH_GROUP | ($assoc ? PDO::FETCH_ASSOC : PDO::FETCH_OBJ);
@@ -910,12 +1031,13 @@ class Builder {
 	 */
 	public function fetchRowsWithColumnKey($columnKey = 'id', $assoc = true) : array
 	{
+		$firstColumn = $this->columns[0] ?? null;
 
-		if (!is_array($this->columns) || count($this->columns) <= 0 || $this->columns[0] == '*') {
-			$this->columns = [$columnKey];
+		if (!is_array($this->columns) || count($this->columns) <= 0 || $this->isBasicColumn($firstColumn, '*')) {
+			$this->columns = [$this->createBasicColumn($columnKey)];
 		}
 		
-		array_unshift($this->columns, $columnKey);
+		array_unshift($this->columns, $this->createBasicColumn($columnKey));
 
 		$fetchMode = PDO::FETCH_UNIQUE | ($assoc ? PDO::FETCH_ASSOC : PDO::FETCH_OBJ);
 
@@ -929,8 +1051,10 @@ class Builder {
 	 */
 	public function fetchKeyValuePair($keyColumn, $valueColumn)
 	{
-	
-		$this->columns = [$keyColumn, $valueColumn];
+		$this->columns = [
+			$this->createBasicColumn($keyColumn),
+			$this->createBasicColumn($valueColumn)
+		];
 	
 		return $this->connection->fetchKeyValuePair($this->toSql(), $this->getBindings());
 	}
@@ -1137,6 +1261,34 @@ class Builder {
 	public function getBindings() : array
 	{
 		return $this->flattenArray($this->bindings);
+	}
+
+	/**
+	 * Create a basic column record.
+	 *
+	 * @param mixed $column
+	 * @return array
+	 */
+	private function createBasicColumn($column): array
+	{
+		return [
+			'type' => 'Basic',
+			'column' => $column
+		];
+	}
+
+	/**
+	 * Determine whether a record represents the given basic column.
+	 *
+	 * @param mixed $record
+	 * @param mixed $column
+	 * @return bool
+	 */
+	private function isBasicColumn($record, $column): bool
+	{
+		return is_array($record)
+			&& ($record['type'] ?? null) === 'Basic'
+			&& ($record['column'] ?? null) === $column;
 	}
 	
 	//TODO - remove once bindings are added flat

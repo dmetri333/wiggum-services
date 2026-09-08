@@ -101,12 +101,40 @@ class DatabaseMySQLQueryBuilderTest extends TestCase
     {
 		$builder = $this->db->table('users')->select('*');
         $this->assertEquals('select * from `users`', $builder->toSql());
+		$this->assertSame([
+			['type' => 'Basic', 'column' => '*']
+		], $builder->columns);
     }
     
     public function testAddingSelects()
     {
 		$builder = $this->db->table('users')->select('foo')->addSelect('bar')->addSelect(['baz', 'boom']);
         $this->assertEquals('select `foo`, `bar`, `baz`, `boom` from `users`', $builder->toSql());
+    }
+
+    public function testSelectRaw()
+    {
+        $builder = $this->db->table('users')
+            ->select('id')
+            ->selectRaw('if(status = ?, 1, 0) as matches_status', ['active']);
+
+        $this->assertEquals('select `id`, if(status = ?, 1, 0) as matches_status from `users`', $builder->toSql());
+        $this->assertEquals(['active'], $builder->getBindings());
+        $this->assertSame('Basic', $builder->columns[0]['type']);
+        $this->assertSame('Raw', $builder->columns[1]['type']);
+    }
+
+    public function testSelectReplacesRawColumnsAndBindings()
+    {
+        $builder = $this->db->table('users')
+            ->selectRaw('if(status = ?, 1, 0) as matches_status', ['active'])
+            ->select('id');
+
+        $this->assertEquals('select `id` from `users`', $builder->toSql());
+        $this->assertEquals([], $builder->getBindings());
+        $this->assertSame([
+            ['type' => 'Basic', 'column' => 'id']
+        ], $builder->columns);
     }
     
     /* DISTINCT */
@@ -141,6 +169,22 @@ class DatabaseMySQLQueryBuilderTest extends TestCase
 		$builder = $this->db->table('users')->select('*')->where(['foo' => 1, 'bar' => 2]);
         $this->assertEquals('select * from `users` where `foo` = ? and `bar` = ?', $builder->toSql());
         $this->assertEquals([0 => 1, 1 => 2], $builder->getBindings());
+    }
+
+    public function testWhereRawPreservesClauseAndBindingOrder()
+    {
+        $builder = $this->db->table('users')
+            ->select('*')
+            ->where('status', '=', 'active')
+            ->whereRaw('(score > ? or priority = ?)', [10, 'high'])
+            ->orWhere('featured', '=', true)
+            ->orWhereRaw('created_at > date_sub(now(), interval ? day)', [7]);
+
+        $this->assertEquals(
+            'select * from `users` where `status` = ? and (score > ? or priority = ?) or `featured` = ? or created_at > date_sub(now(), interval ? day)',
+            $builder->toSql()
+        );
+        $this->assertEquals(['active', 10, 'high', true, 7], $builder->getBindings());
     }
     
     public function testWheresNested()
@@ -332,6 +376,21 @@ class DatabaseMySQLQueryBuilderTest extends TestCase
         
         $builder = $this->db->table('users')->select('*')->groupBy(['id', 'email']);
         $this->assertEquals('select * from `users` group by `id`, `email`', $builder->toSql());
+		$this->assertSame('Basic', $builder->groups[0]['type']);
+		$this->assertSame('Basic', $builder->groups[1]['type']);
+    }
+
+    public function testGroupByRaw()
+    {
+        $builder = $this->db->table('users')
+            ->select('*')
+            ->groupBy('account_id')
+            ->groupByRaw('date_format(created_at, ?)', ['%Y-%m']);
+
+        $this->assertEquals('select * from `users` group by `account_id`, date_format(created_at, ?)', $builder->toSql());
+        $this->assertEquals(['%Y-%m'], $builder->getBindings());
+        $this->assertSame('Basic', $builder->groups[0]['type']);
+        $this->assertSame('Raw', $builder->groups[1]['type']);
     }
     
     /* ORDER BY */
@@ -339,6 +398,41 @@ class DatabaseMySQLQueryBuilderTest extends TestCase
     {
 		$builder = $this->db->table('users')->select('*')->orderBy('email')->orderBy('age', 'desc');
         $this->assertEquals('select * from `users` order by `email` asc, `age` desc', $builder->toSql());
+		$this->assertSame('Basic', $builder->orders[0]['type']);
+		$this->assertSame('Basic', $builder->orders[1]['type']);
+    }
+
+    public function testOrderByRaw()
+    {
+        $builder = $this->db->table('users')
+            ->select('*')
+            ->orderBy('created_at', 'desc')
+            ->orderByRaw('field(status, ?, ?)', ['active', 'pending'])
+            ->orderBy('id');
+
+        $this->assertEquals(
+            'select * from `users` order by `created_at` desc, field(status, ?, ?), `id` asc',
+            $builder->toSql()
+        );
+        $this->assertEquals(['active', 'pending'], $builder->getBindings());
+        $this->assertSame('Basic', $builder->orders[0]['type']);
+        $this->assertSame('Raw', $builder->orders[1]['type']);
+        $this->assertSame('Basic', $builder->orders[2]['type']);
+    }
+
+    public function testRawBindingsFollowSqlClauseOrder()
+    {
+        $builder = $this->db->table('users')
+            ->selectRaw('if(status = ?, 1, 0) as matches_status', ['active'])
+            ->whereRaw('score > ?', [10])
+            ->groupByRaw('date_format(created_at, ?)', ['%Y-%m'])
+            ->orderByRaw('field(priority, ?, ?)', ['high', 'low']);
+
+        $this->assertEquals(
+            'select if(status = ?, 1, 0) as matches_status from `users` where score > ? group by date_format(created_at, ?) order by field(priority, ?, ?)',
+            $builder->toSql()
+        );
+        $this->assertEquals(['active', 10, '%Y-%m', 'high', 'low'], $builder->getBindings());
     }
     
     /* OFFSET/LIMIT */

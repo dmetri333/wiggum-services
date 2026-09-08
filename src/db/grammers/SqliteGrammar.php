@@ -27,7 +27,10 @@ class SqliteGrammar extends Grammar
 	public function compileSelect(Builder $query) : string 
 	{
 		if (is_null($query->columns)) {
-			$query->columns = ['*'];
+			$query->columns = [[
+				'type' => 'Basic',
+				'column' => '*'
+			]];
 		}
 
 		return trim(implode(' ', $this->compileComponents($query)));
@@ -210,6 +213,18 @@ class SqliteGrammar extends Grammar
 	}
 
 	/**
+	 * Compile a raw where clause.
+	 *
+	 * @param \wiggum\services\db\Builder $query
+	 * @param array $where
+	 * @return string
+	 */
+	protected function whereRaw(Builder $query, $where)
+	{
+		return $where['sql'];
+	}
+
+	/**
 	 * @param \wiggum\services\db\Builder $query
 	 * @param array $where
 	 * @return string
@@ -305,12 +320,20 @@ class SqliteGrammar extends Grammar
 
 	protected function compileGroups(Builder $query, $groups)
 	{
-		return 'group by ' . $this->columnize($groups);
+		return 'group by ' . implode(', ', array_map(function ($group) {
+			return $group['type'] === 'Raw'
+				? $group['sql']
+				: $this->wrap($group['column']);
+		}, $groups));
 	}
 
 	protected function compileOrders(Builder $query, $orders)
 	{
 		return 'order by ' . implode(', ', array_map(function ($order) {
+			if (($order['type'] ?? null) === 'Raw') {
+				return $order['sql'];
+			}
+
 			return $this->wrap($order['column']) . ' ' . $order['direction'];
 		}, $orders));
 	}
@@ -425,7 +448,11 @@ class SqliteGrammar extends Grammar
 	protected function columnizeUnquote(array $columns)
 	{
 		return implode(', ', array_map(function ($value) {
-			$value = str_replace('->', '->>', $value);
+			if ($value['type'] === 'Raw') {
+				return $value['sql'];
+			}
+
+			$value = str_replace('->', '->>', $value['column']);
 			return $this->wrap($value);
 		}, $columns));
 	}
