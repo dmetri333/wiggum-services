@@ -1,6 +1,7 @@
 <?php
 namespace wiggum\services\exceptionHandler;
 
+use \wiggum\foundation\Application;
 use \UnexpectedValueException;
 use \wiggum\commons\Handler;
 use \wiggum\commons\template\Template;
